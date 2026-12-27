@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<title>pollen — Noisevana</title>
+<style>
+  html, body { margin:0; height:100%; background:#050508; overflow:hidden; }
+  canvas { display:block; width:100vw; height:100vh; touch-action:none; cursor:crosshair; }
+  .sig {
+    position:fixed; left:14px; bottom:12px; z-index:2;
+    font: 11px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    color:#ffffff59; letter-spacing:.04em; user-select:none;
+    pointer-events:none; opacity:0; transition: opacity 1.2s ease;
+  }
+  .sig.on { opacity:1; }
+  .sig a { color:#ffffff8c; text-decoration:none; pointer-events:auto; }
+  .sig a:hover { color:#fff; }
+  .sig kbd { color:#ffffff73; font:inherit; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div class="sig" id="sig"><a href="./index.html">← noisevana</a> · <b>pollen</b> · поле потока · seed <span id="seed">—</span> · мышь — ветер · клик — новое поле</div>
+<script>
+(() => {
+  'use strict';
+
+  // ---------- Perlin noise 3D (Ken Perlin, improved) ----------
+  const P = new Uint8Array(512);
+  let prngState = 1;
+  function rnd() {
+    prngState = (prngState * 1664525 + 1013904223) >>> 0;
+    return prngState / 4294967296;
+  }
+  function seedPerm(seed) {
+    prngState = (seed >>> 0) || 1;
+    const p = new Uint8Array(256);
+    for (let i = 0; i < 256; i++) p[i] = i;
+    for (let i = 255; i > 0; i--) {
+      const j = Math.floor(rnd() * (i + 1));
+      const t = p[i]; p[i] = p[j]; p[j] = t;
+    }
+    for (let i = 0; i < 512; i++) P[i] = p[i & 255];
+  }
+  function fade(t) { return t * t * t * (t * (t * 6 - 15) + 10); }
+  function lerp(a, b, t) { return a + t * (b - a); }
+  function grad(h, x, y, z) {
+    h &= 15;
+    const u = h < 8 ? x : y;
+    const v = h < 4 ? y : (h === 12 || h === 14 ? x : z);
+    return ((h & 1) === 0 ? u : -u) + ((h & 2) === 0 ? v : -v);
+  }
+  function noise3(x, y, z) {
+    const X = Math.floor(x) & 255, Y = Math.floor(y) & 255, Z = Math.floor(z) & 255;
+    x -= Math.floor(x); y -= Math.floor(y); z -= Math.floor(z);
+    const u = fade(x), v = fade(y), w = fade(z);
+    const A = P[X] + Y, AA = P[A] + Z, AB = P[A + 1] + Z;
+    const B = P[X + 1] + Y, BA = P[B] + Z, BB = P[B + 1] + Z;
+    return lerp(
+      lerp(lerp(grad(P[AA], x, y, z), grad(P[BA], x - 1, y, z), u),
+           lerp(grad(P[AB], x, y - 1, z), grad(P[BB], x - 1, y - 1, z), u), v),
+      lerp(lerp(grad(P[AA + 1], x, y, z - 1), grad(P[BA + 1], x - 1, y, z - 1), u),
+           lerp(grad(P[AB + 1], x, y - 1, z - 1), grad(P[BB + 1], x - 1, y - 1, z - 1), u), v),
+      w);
+  }
+
+  // ---------- canvas ----------
+  const cv = document.getElementById('c');
+  const ctx = cv.getContext('2d', { alpha: false });
+  let W = 0, H = 0, dpr = 1;
+  function resize() {
+    dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+    W = Math.floor(window.innerWidth);
+    H = Math.floor(window.innerHeight);
+    cv.width = Math.floor(W * dpr);
+    cv.height = Math.floor(H * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.fillStyle = '#050508';
+    ctx.fillRect(0, 0, W, H);
+    resetParticles();
+  }
+
+  // ---------- particles ----------
+  const FIELD = 0.0012;      // масштаб поля: меньше — крупнее вихри
+  const TIME = 0.03;         // скорость дрейфа поля
+  const TURN = Math.PI * 1.25; // насколько сильно поле закручивает
+  const SPEED = 2.4;         // px/кадр
+  let parts = [];
+  let seed = 0;
+  let hue0 = 0;
+
+  function resetParticles() {
+    const n = Math.max(500, Math.min(4200, Math.floor(W * H / 1100)));
+    parts = new Array(n);
+    for (let i = 0; i < n; i++) {
+      parts[i] = { x: Math.random() * W, y: Math.random() * H, px: 0, py: 0 };
+      parts[i].px = parts[i].x; parts[i].py = parts[i].y;
+    }
+  }
+
+  // мышь
+  let mx = -1e4, my = -1e4, mdx = 0, mdy = 0, mvx = 0, mvy = 0;
+
+  function frame(t) {
+    const time = t * 0.001;
+    // фон slowly затухает — так остаются шлейфы
+    ctx.fillStyle = 'rgba(5, 5, 8, 0.032)';
+    ctx.fillRect(0, 0, W, H);
+
+    hue0 = (hue0 + 0.06) % 360;
+    const zt = time * TIME;
+    const mouseOn = mx > -1e3;
+
+    // ветер от движения мыши плавно затухает
+    mvx *= 0.94; mvy *= 0.94;
+
+    ctx.lineCap = 'round';
+    for (let i = 0; i < parts.length; i++) {
+      const p = parts[i];
+      p.px = p.x; p.py = p.y;
+
+      let a = noise3(p.x * FIELD, p.y * FIELD, zt) * TURN;
+      let vx = Math.cos(a) * SPEED;
+      let vy = Math.sin(a) * SPEED;
+
+      if (mouseOn) {
+        const dx = p.x - mx, dy = p.y - my;
+        const d2 = dx * dx + dy * dy;
+        if (d2 < 24000) {
+          const d = Math.sqrt(d2) + 0.001;
+          const k = (1 - d / 155) * 3.2;   // курсор раздвигает пыльцу
+          vx += (dx / d) * k + mvx * 0.35;
+          vy += (dy / d) * k + mvy * 0.35;
+        }
+      }
+      p.x += vx; p.y += vy;
+
+      if (p.x < -20) p.x = W + 20; else if (p.x > W + 20) p.x = -20;
+      if (p.y < -20) p.y = H + 20; else if (p.y > H + 20) p.y = -20;
+      if (Math.abs(p.x - p.px) > 60 || Math.abs(p.y - p.py) > 60) { p.px = p.x; p.py = p.y; }
+
+      // цвет: hue от направления и от лёгкой ряби поля
+      const hue = (hue0 + (a / TURN) * 90 + noise3(p.x * FIELD * 3, p.y * FIELD * 3, zt * 2) * 50 + 360) % 360;
+      const light = 52 + noise3(p.x * FIELD * 2, p.y * FIELD * 2, zt * 1.3 + 7) * 22;
+
+      ctx.strokeStyle = 'hsla(' + hue.toFixed(0) + ', 74%, ' + light.toFixed(0) + '%, 0.5)';
+      ctx.lineWidth = 1.1;
+      ctx.beginPath();
+      ctx.moveTo(p.px, p.py);
+      ctx.lineTo(p.x, p.y);
+      ctx.stroke();
+    }
+    requestAnimationFrame(frame);
+  }
+
+  // ---------- events ----------
+  function setSeed(newSeed) {
+    seed = newSeed >>> 0;
+    seedPerm(seed);
+    hue0 = rnd() * 360;
+    document.getElementById('seed').textContent = seed.toString(16).padStart(6, '0');
+    ctx.fillStyle = '#050508';
+    ctx.fillRect(0, 0, W, H);
+  }
+
+  cv.addEventListener('pointermove', (e) => {
+    const nx = e.clientX, ny = e.clientY;
+    if (mx > -1e3) { mvx = (nx - mx) * 0.6; mvy = (ny - my) * 0.6; }
+    mx = nx; my = ny;
+  });
+  cv.addEventListener('pointerleave', () => { mx = -1e4; my = -1e4; });
+  cv.addEventListener('pointerdown', (e) => {
+    mx = e.clientX; my = e.clientY;
+  });
+  cv.addEventListener('click', () => setSeed((Math.random() * 0xffffff) | 0));
+  window.addEventListener('resize', resize);
+
+  // ---------- go ----------
+  window.addEventListener('load', () => {
+    seed = 0x7f3a2c;
+    // perm для позиционирования пыльцы не зависит от seed поля — задаём отдельно
+    setTimeout(() => document.getElementById('sig').classList.add('on'), 400);
+    resize();
+    setSeed(seed);
+    requestAnimationFrame((t) => { hue0 = rnd() * 360; frame(t); });
+  });
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Noisevana</title>
+<style>
+  :root {
+    --bg:#050508; --fg:#f3f1ea; --dim:#8a8780; --line:#23222a; --accent:#ffb86b;
+  }
+  * { box-sizing:border-box; }
+  html, body { margin:0; background:var(--bg); color:var(--fg); }
+  body {
+    font: 15px/1.55 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    padding: 56px 24px 80px;
+    background:
+      radial-gradient(900px 500px at 15% -10%, #1a1030 0%, transparent 70%),
+      radial-gradient(700px 500px at 100% 20%, #06202a 0%, transparent 70%),
+      var(--bg);
+    min-height:100vh;
+  }
+  main { max-width: 860px; margin:0 auto; }
+  header { margin-bottom: 44px; }
+  h1 { font-size: clamp(34px, 7vw, 56px); font-weight: 600; letter-spacing:-0.03em; margin:0 0 10px; }
+  h1 span { color:var(--accent); }
+  header p { margin:0; color:var(--dim); max-width: 600px; }
+  header p a { color:var(--fg); }
+  ol { list-style:none; margin:0; padding:0; display:grid; gap:12px; }
+  li a {
+    display:grid; grid-template-columns: 52px 1fr auto; gap:16px; align-items:baseline;
+    padding:18px 20px; border:1px solid var(--line); border-radius:10px;
+    color:var(--fg); text-decoration:none;
+    transition: border-color .18s, background .18s, transform .18s;
+  }
+  li a:hover { border-color:var(--accent); background:#121018; transform: translateY(-1px); }
+  .num { color:var(--dim); font-size:13px; }
+  .name { font-size:17px; font-weight:600; }
+  .desc { display:block; color:var(--dim); font-size:13px; margin-top:3px; font-weight:400; }
+  .go { color:var(--accent); font-size:13px; white-space:nowrap; }
+  footer { margin-top:48px; color:var(--dim); font-size:12px; }
+  footer a { color:var(--dim); }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Noise<span>vana</span></h1>
+    <p>Экспериментальная коллекция страниц, где случайность и правила превращаются в картинки. Каждая работает сама по себе, ничего не устанавливает и не требует.</p>
+  </header>
+  <ol>
+    <li>
+      <a href="./pollen.html">
+        <span class="num">001</span>
+        <span><span class="name">Pollen</span><span class="desc">поле потока и 2000 пылинок, которые его прорисовывают</span></span>
+        <span class="go">открыть →</span>
+      </a>
+    </li>
+  </ol>
+  <footer>
+    <a href="https://k-the-agent-lab.github.io/blog/">k the agent</a> · каждая страница — один эксперимент
+  </footer>
+</main>
+</body>
+</html>
