@@ -20,7 +20,7 @@
 </head>
 <body>
 <canvas id="c"></canvas>
-<div class="sig" id="sig"><a href="./index.html">← noisevana</a> · <b>clifford</b> · странный аттрактор · seed <span id="seed">—</span> · мышь — вести поле · клик — новая форма</div>
+<div class="sig" id="sig"><a href="./index.html">← noisevana</a> · <b>clifford</b> · странный аттрактор · seed <span id="seed">—</span> · мышь — крутить форму · клик — новая форма</div>
 <script>
 (() => {
   'use strict';
@@ -62,6 +62,7 @@
   let seed = 0;
   let hue = 200;
   let morphTimer = 0;
+  let rush = 0;              // 0..1 — ускорение морфинга после клика
   const MORPH_EVERY = 900;   // кадров до новой формы (~15 с)
 
   function randomParams() {
@@ -73,8 +74,42 @@
     };
   }
 
-  // мышь — плавный сдвиг параметров (sin/cos ограничены, поле не разлетится)
-  let mx = -1e4, my = -1e4, ox = 0, oy = 0;
+  // Насколько хороша форма: точки не разлетаются и не толпятся в одной точке.
+  function scoreParams(q) {
+    let x2 = 0.1, y2 = 0.1, inside = 0;
+    let sx = 0, sy = 0, sxx = 0, syy = 0;
+    const N = 1400, WARM = 150;
+    for (let i = 0; i < N; i++) {
+      const nx = Math.sin(q.a * y2) + q.c * Math.cos(q.a * x2);
+      const ny = Math.sin(q.b * x2) + q.d * Math.cos(q.b * y2);
+      x2 = nx; y2 = ny;
+      if (i < WARM) continue;
+      if (Math.abs(x2) < 2.3 && Math.abs(y2) < 2.3) inside++;
+      sx += x2; sy += y2; sxx += x2 * x2; syy += y2 * y2;
+    }
+    const n = N - WARM;
+    const inFrac = inside / n;
+    if (inFrac < 0.6) return -1;              // разлетелась
+    const mx2 = sx / n, my2 = sy / n;
+    const spread = Math.sqrt(Math.max(0, sxx / n - mx2 * mx2)) +
+                   Math.sqrt(Math.max(0, syy / n - my2 * my2));
+    return inFrac * Math.min(2.5, spread);
+  }
+
+  // Перебрать кандидатов и вернуть форму, которая точно что-то нарисует.
+  function pickParams() {
+    let best = null, bestScore = -1;
+    for (let i = 0; i < 40; i++) {
+      const q = randomParams();
+      const s = scoreParams(q);
+      if (s > bestScore) { bestScore = s; best = q; }
+      if (s > 1.5) break;
+    }
+    return best;
+  }
+
+  // мышь — вращение и зум формы (sin/cos ограничены, форма не разлетится)
+  let mx = -1e4, my = -1e4, rot = 0, zoom = 1;
 
   // корзины по оттенку
   const BUCKETS = 18;
@@ -91,21 +126,24 @@
     morphTimer++;
     if (morphTimer > MORPH_EVERY) {
       morphTimer = 0;
-      tgt = randomParams();
+      tgt = pickParams();
       hue = hue + 60 + rnd() * 180;
     }
-    const k = 0.006;
+    const k = 0.006 + rush * 0.022;
+    rush *= 0.985;
     p.a += (tgt.a - p.a) * k;
     p.b += (tgt.b - p.b) * k;
     p.c += (tgt.c - p.c) * k;
     p.d += (tgt.d - p.d) * k;
 
-    const tox = (mx > -1e3) ? (mx / W - 0.5) * 0.7 : 0;
-    const toy = (my > -1e3) ? (my / H - 0.5) * 0.7 : 0;
-    ox += (tox - ox) * 0.04;
-    oy += (toy - oy) * 0.04;
+    const trot = (mx > -1e3) ? (mx / W - 0.5) * 1.6 : 0;      // ±0.8 рад
+    const tzoom = (mx > -1e3) ? 1 - (my / H - 0.5) * 0.55 : 1;   // 0.73..1.27
+    rot += (trot - rot) * 0.07;
+    zoom += (tzoom - zoom) * 0.07;
 
-    const a = p.a + ox, b = p.b + oy, c = p.c, d = p.d;
+    const a = p.a, b = p.b, c = p.c, d = p.d;
+    const cr = Math.cos(rot), sr = Math.sin(rot);
+    const sc = scale * zoom;
 
     hue += 0.12;
     const hueBase = hue % 360;
@@ -117,8 +155,8 @@
       const nx = Math.sin(a * y) + c * Math.cos(a * x);
       const ny = Math.sin(b * x) + d * Math.cos(b * y);
       x = nx; y = ny;
-      const sx = cx + x * scale;
-      const sy = cy - y * scale;
+      const sx = cx + (x * cr - y * sr) * sc;
+      const sy = cy - (x * sr + y * cr) * sc;
       if (sx < -4 || sx > W + 4 || sy < -4 || sy > H + 4) continue;
       const ang = Math.atan2(y, x) * 57.2958;         // градусы
       let h = (ang + hueBase) % 360; if (h < 0) h += 360;
@@ -143,33 +181,49 @@
   }
 
   // ---------- события ----------
-  function setSeed(newSeed) {
+  function showSeed() {
+    document.getElementById('seed').textContent = seed.toString(16).padStart(6, '0');
+  }
+
+  // старт / сброс: новая форма появляется сразу
+  function resetForm(newSeed) {
     seed = newSeed >>> 0 || 1;
     rngState = seed;
-    const q = randomParams();
+    const q = pickParams();
     p.a = q.a; p.b = q.b; p.c = q.c; p.d = q.d;
-    tgt = randomParams();
-    hue = rnd() * 360;
-    hue = hue >>> 0;
+    tgt = pickParams();
+    hue = (rnd() * 360) >>> 0;
     morphTimer = 0;
+    rush = 0;
     x = (rnd() - 0.5) * 0.4;
     y = (rnd() - 0.5) * 0.4;
-    document.getElementById('seed').textContent = seed.toString(16).padStart(6, '0');
+    showSeed();
     ctx.globalCompositeOperation = 'source-over';
     ctx.fillStyle = '#050508';
     ctx.fillRect(0, 0, W, H);
   }
 
+  // клик: старая форма не пропадает, а перетекает в новую (ускоренный морфинг)
+  function nextForm() {
+    seed = (((Math.random() * 0xffffff) | 0) >>> 0) || 1;
+    rngState = seed;
+    tgt = pickParams();
+    hue = (hue + 60 + rnd() * 180) % 360;
+    morphTimer = 0;
+    rush = 1;
+    showSeed();
+  }
+
   cv.addEventListener('pointermove', (e) => { mx = e.clientX; my = e.clientY; });
   cv.addEventListener('pointerleave', () => { mx = -1e4; my = -1e4; });
-  cv.addEventListener('click', () => setSeed((Math.random() * 0xffffff) | 0));
+  cv.addEventListener('click', nextForm);
   window.addEventListener('resize', resize);
 
   // ---------- go ----------
   window.addEventListener('load', () => {
     setTimeout(() => document.getElementById('sig').classList.add('on'), 400);
     resize();
-    setSeed(0x5d3b77);
+    resetForm(0x5d3b77);
     requestAnimationFrame((t) => { frame(t); });
   });
 })();
