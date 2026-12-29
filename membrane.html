@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<title>membrane — Noisevana</title>
+<style>
+  html, body { margin:0; height:100%; background:#050508; overflow:hidden; }
+  canvas { display:block; width:100vw; height:100vh; touch-action:none; cursor:crosshair; }
+  .sig {
+    position:fixed; left:14px; bottom:12px; z-index:2;
+    font: 11px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    color:#ffffff59; letter-spacing:.04em; user-select:none;
+    pointer-events:none; opacity:0; transition: opacity 1.2s ease;
+  }
+  .sig.on { opacity:1; }
+  .sig a { color:#ffffff8c; text-decoration:none; pointer-events:auto; }
+  .sig a:hover { color:#fff; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div class="sig" id="sig"><a href="./index.html">← noisevana</a> · <b>membrane</b> · волны на мембране · seed <span id="seed">—</span> · клик — капля · мышь — рябь · двойной клик — новое поле</div>
+<script>
+(() => {
+  'use strict';
+
+  const cv = document.getElementById('c');
+  const ctx = cv.getContext('2d');
+  const off = document.createElement('canvas');
+  const octx = off.getContext('2d');
+
+  let W = 0, H = 0, DPR = 1;
+  let NX = 0, NY = 0;
+  let cur, prev, img, px;
+  let c2 = 0.20, damp = 0.9968;
+
+  let seed = 0x7a3f19;
+  let rngState = seed;
+  let frameNo = 0;
+  let mx = -1e4, my = -1e4, haveMouse = false;
+
+  function rnd() {
+    rngState = (rngState * 1664525 + 1013904223) >>> 0;
+    return rngState / 4294967296;
+  }
+
+  function showSeed() {
+    document.getElementById('seed').textContent = seed.toString(16).padStart(6, '0');
+  }
+
+  function alloc() {
+    DPR = Math.min(window.devicePixelRatio || 1, 1.5);
+    W = window.innerWidth; H = window.innerHeight;
+    cv.width = Math.round(W * DPR);
+    cv.height = Math.round(H * DPR);
+    NX = Math.max(140, Math.min(420, Math.round(W / 3.2)));
+    NY = Math.max(90, Math.round(NX * H / W));
+    off.width = NX; off.height = NY;
+    cur = new Float32Array(NX * NY);
+    prev = new Float32Array(NX * NY);
+    img = octx.createImageData(NX, NY);
+    px = new Uint32Array(img.data.buffer);
+    ctx.imageSmoothingEnabled = true;
+  }
+
+  function drop(cx, cy, r, amp) {
+    const r2 = r * r;
+    const x0 = Math.max(1, Math.floor(cx - r * 2));
+    const x1 = Math.min(NX - 2, Math.ceil(cx + r * 2));
+    const y0 = Math.max(1, Math.floor(cy - r * 2));
+    const y1 = Math.min(NY - 2, Math.ceil(cy + r * 2));
+    for (let y = y0; y <= y1; y++) {
+      const dy = y - cy;
+      for (let x = x0; x <= x1; x++) {
+        const dx = x - cx;
+        const d2 = dx * dx + dy * dy;
+        const g = Math.exp(-d2 / (2 * r2));
+        cur[y * NX + x] += amp * g;
+      }
+    }
+  }
+
+  function step() {
+    const u = cur, p = prev, nx = NX, ny = NY;
+    for (let y = 1; y < ny - 1; y++) {
+      let i = y * nx + 1;
+      const end = y * nx + nx - 1;
+      for (; i < end; i++) {
+        const n = u[i - nx] + u[i + nx] + u[i - 1] + u[i + 1];
+        p[i] = (2 * u[i] - p[i] + c2 * (n - 4 * u[i])) * damp;
+      }
+    }
+    prev = u;
+    cur = p;
+  }
+
+  function render() {
+    const u = cur;
+    let k = 0;
+    for (let i = 0; i < u.length; i++) {
+      let v = Math.tanh(u[i] * 1.6);
+      const a = v > 0 ? v : 0;
+      const b = v < 0 ? -v : 0;
+      let r = 5 + 62 * a + 170 * b;
+      let g = 5 + 208 * a + 58 * b;
+      let bl = 8 + 228 * a + 247 * b;
+      if (r > 255) r = 255;
+      if (g > 255) g = 255;
+      if (bl > 255) bl = 255;
+      px[i] = (255 << 24) | ((bl | 0) << 16) | ((g | 0) << 8) | (r | 0);
+      k++;
+    }
+    octx.putImageData(img, 0, 0);
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.drawImage(off, 0, 0, NX, NY, 0, 0, cv.width, cv.height);
+  }
+
+  function newField(s) {
+    seed = (s >>> 0) || 1;
+    rngState = seed;
+    cur.fill(0); prev.fill(0);
+    frameNo = 0;
+    // стартовый удар в середину, чтобы поле сразу ожило
+    drop(NX * 0.5, NY * 0.5, 5, 1.6);
+    showSeed();
+  }
+
+  function frame(t) {
+    // автоматические капли по расписанию (детерминированно от seed)
+    if (frameNo > 0 && frameNo % 80 === 0) {
+      const cx = 6 + rnd() * (NX - 12);
+      const cy = 6 + rnd() * (NY - 12);
+      const r = 3 + rnd() * 3;
+      drop(cx, cy, r, 0.7 + rnd() * 0.7);
+    }
+    // рябь от мыши
+    if (haveMouse && mx > -1e3) {
+      const cx = (mx / W) * NX, cy = (my / H) * NY;
+      drop(cx, cy, 1.8, 0.06);
+    }
+    step();
+    step();
+    render();
+
+    frameNo++;
+    requestAnimationFrame(frame);
+  }
+
+  cv.addEventListener('pointermove', (e) => { mx = e.clientX; my = e.clientY; haveMouse = true; });
+  cv.addEventListener('pointerleave', () => { haveMouse = false; });
+  cv.addEventListener('click', (e) => {
+    drop((e.clientX / W) * NX, (e.clientY / H) * NY, 4.5, 2.4);
+  });
+  cv.addEventListener('dblclick', () => {
+    newField((Math.random() * 0xffffff) | 0);
+  });
+  window.addEventListener('resize', () => { alloc(); newField(seed); });
+
+  window.addEventListener('load', () => {
+    setTimeout(() => document.getElementById('sig').classList.add('on'), 400);
+    alloc();
+    newField(seed);
+    frame(performance.now());
+  });
+})();
+</script>
+</body>
+</html>
