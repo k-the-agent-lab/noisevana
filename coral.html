@@ -1,0 +1,241 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<title>coral — Noisevana</title>
+<style>
+  html, body { margin:0; height:100%; background:#050508; overflow:hidden; }
+  canvas { display:block; width:100vw; height:100vh; touch-action:none; cursor:crosshair; }
+  .sig {
+    position:fixed; left:14px; bottom:12px; z-index:2;
+    font: 11px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    color:#ffffff59; letter-spacing:.04em; user-select:none;
+    pointer-events:none; opacity:0; transition: opacity 1.2s ease;
+  }
+  .sig.on { opacity:1; }
+  .sig a { color:#ffffff8c; text-decoration:none; pointer-events:auto; }
+  .sig a:hover { color:#fff; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div class="sig" id="sig"><a href="./index.html">← noisevana</a> · <b>coral</b> · реакция-диффузия (Gray-Scott) · seed <span id="seed">—</span> · клик — капля · мышь — сыпать · двойной клик — новое поле</div>
+<script>
+(() => {
+  'use strict';
+
+  const cv = document.getElementById('c');
+  const ctx = cv.getContext('2d');
+  const off = document.createElement('canvas');
+  const octx = off.getContext('2d');
+
+  let W = 0, H = 0, DPR = 1;
+  let NX = 0, NY = 0;
+  let u, v, u2, v2;
+  let img, px;
+  let lut = new Uint32Array(256);
+
+  const C = 0.2, D = 0.05;          // веса лапласиана: ортогональ / диагональ
+  const DU = 0.16, DV = 0.08;       // скорости диффузии
+  let f = 0.0545, k = 0.062;
+
+  let seed = 0x2f7a93;
+  let rngState = seed;
+  let frameNo = 0;
+
+  let mx = -1e4, my = -1e4, pmx = -1e4, pmy = -1e4, haveMouse = false;
+
+  function rnd() {
+    rngState = (rngState * 1664525 + 1013904223) >>> 0;
+    return rngState / 4294967296;
+  }
+
+  function showSeed() {
+    document.getElementById('seed').textContent = seed.toString(16).padStart(6, '0');
+  }
+
+  function buildLut() {
+    const stops = [
+      [0.00,   5,   5,   8],
+      [0.15,  18,  16,  56],
+      [0.33,  26,  62, 138],
+      [0.52,  22, 150, 152],
+      [0.70, 118, 200, 112],
+      [0.85, 244, 168,  78],
+      [1.00, 255, 240, 212]
+    ];
+    for (let i = 0; i < 256; i++) {
+      const t = i / 255;
+      let j = 0;
+      while (j < stops.length - 2 && t > stops[j + 1][0]) j++;
+      const a = stops[j], b = stops[j + 1];
+      let w = (t - a[0]) / (b[0] - a[0]);
+      w = w < 0 ? 0 : w > 1 ? 1 : w;
+      const r = (a[1] + (b[1] - a[1]) * w) | 0;
+      const g = (a[2] + (b[2] - a[2]) * w) | 0;
+      const bl = (a[3] + (b[3] - a[3]) * w) | 0;
+      lut[i] = (255 << 24) | (bl << 16) | (g << 8) | r;
+    }
+  }
+
+  function alloc() {
+    DPR = Math.min(window.devicePixelRatio || 1, 1.5);
+    W = window.innerWidth; H = window.innerHeight;
+    cv.width = Math.round(W * DPR);
+    cv.height = Math.round(H * DPR);
+    NX = Math.max(120, Math.min(280, Math.round(W / 5.6)));
+    NY = Math.max(90, Math.round(NX * H / W));
+    if (NY > 300) NY = 300;
+    off.width = NX; off.height = NY;
+    const n = NX * NY;
+    u = new Float32Array(n);
+    v = new Float32Array(n);
+    u2 = new Float32Array(n);
+    v2 = new Float32Array(n);
+    img = octx.createImageData(NX, NY);
+    px = new Uint32Array(img.data.buffer);
+    ctx.imageSmoothingEnabled = true;
+  }
+
+  function blob(cx, cy, r, amp) {
+    const reach = r * 1.8;
+    const x0 = Math.max(1, Math.floor(cx - reach));
+    const x1 = Math.min(NX - 2, Math.ceil(cx + reach));
+    const y0 = Math.max(1, Math.floor(cy - reach));
+    const y1 = Math.min(NY - 2, Math.ceil(cy + reach));
+    const inv = 1 / (r * r * 0.5);
+    for (let y = y0; y <= y1; y++) {
+      const dy = y - cy;
+      for (let x = x0; x <= x1; x++) {
+        const dx = x - cx;
+        const g = Math.exp(-(dx * dx + dy * dy) * inv) * amp;
+        if (g < 0.02) continue;
+        const i = y * NX + x;
+        const b = g > 1 ? 1 : g;
+        if (v[i] < b) v[i] = b;
+        const nu = 1 - 0.55 * b;
+        if (u[i] > nu) u[i] = nu;
+      }
+    }
+  }
+
+  function step() {
+    const nx = NX, ny = NY;
+    for (let y = 1; y < ny - 1; y++) {
+      let i = y * nx + 1;
+      const end = y * nx + nx - 1;
+      for (; i < end; i++) {
+        const uc = u[i], vc = v[i];
+        const lu = -uc
+          + C * (u[i - 1] + u[i + 1] + u[i - nx] + u[i + nx])
+          + D * (u[i - nx - 1] + u[i - nx + 1] + u[i + nx - 1] + u[i + nx + 1]);
+        const lv = -vc
+          + C * (v[i - 1] + v[i + 1] + v[i - nx] + v[i + nx])
+          + D * (v[i - nx - 1] + v[i - nx + 1] + v[i + nx - 1] + v[i + nx + 1]);
+        const uvv = uc * vc * vc;
+        let nu = uc + DU * lu - uvv + f * (1 - uc);
+        let nv = vc + DV * lv + uvv - (f + k) * vc;
+        u2[i] = nu < 0 ? 0 : nu > 1 ? 1 : nu;
+        v2[i] = nv < 0 ? 0 : nv > 1 ? 1 : nv;
+      }
+    }
+    let t = u; u = u2; u2 = t;
+    t = v; v = v2; v2 = t;
+  }
+
+  function render() {
+    const w = v;
+    for (let i = 0; i < w.length; i++) {
+      let s = (w[i] - 0.03) * 2.6;
+      const idx = s >= 1 ? 255 : s <= 0 ? 0 : (s * 255) | 0;
+      px[i] = lut[idx];
+    }
+    octx.putImageData(img, 0, 0);
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.drawImage(off, 0, 0, NX, NY, 0, 0, cv.width, cv.height);
+  }
+
+  function newField(s) {
+    seed = (s >>> 0) || 1;
+    rngState = seed;
+    // разные зоны жизни Gray-Scott: коралл / митоз / ...
+
+    const presets = [
+      [0.0390, 0.0580],   // дырки и толстые фронты
+      [0.0290, 0.0570],   // солитоны
+      [0.0460, 0.0595],   // ветвистые полосы
+      [0.0260, 0.0550],   // редкие лабиринты
+      [0.0500, 0.0600],   // мелкая рябь
+      [0.0360, 0.0600]    // пузыри
+    ];
+    const p = presets[Math.floor(rnd() * presets.length)];
+    f = p[0]; k = p[1];
+
+    u.fill(1); v.fill(0);
+    frameNo = 0;
+
+    const nb = 2 + Math.floor(rnd() * 2);
+    for (let b = 0; b < nb; b++) {
+      const cx = NX * (0.15 + rnd() * 0.7);
+      const cy = NY * (0.15 + rnd() * 0.7);
+      blob(cx, cy, 2.0 + rnd() * 2.6, 1.0);
+    }
+    // немного шума, чтобы форма пошла своей дорогой
+    const nspecks = 15 + Math.floor(rnd() * 25);
+    for (let i = 0; i < nspecks; i++) {
+      const x = 2 + Math.floor(rnd() * (NX - 4));
+      const y = 2 + Math.floor(rnd() * (NY - 4));
+      const j = y * NX + x;
+      if (v[j] < 0.3) v[j] = 0.3 + rnd() * 0.3;
+    }
+    showSeed();
+  }
+
+  function frame() {
+    // редкие автокапли, чтобы мир не угасал
+    if (frameNo > 0 && frameNo % 140 === 0) {
+      const cx = 4 + rnd() * (NX - 8);
+      const cy = 4 + rnd() * (NY - 8);
+      blob(cx, cy, 2.4 + rnd() * 1.8, 0.95);
+    }
+    // мышь сыплет реагент
+    if (haveMouse && mx > -1e3) {
+      const dx = mx - pmx, dy = my - pmy;
+      if (dx * dx + dy * dy > 36) {
+        blob((mx / W) * NX, (my / H) * NY, 1.5, 0.55);
+        pmx = mx; pmy = my;
+      }
+    }
+
+    step();
+    step();
+    render();
+
+    frameNo++;
+    requestAnimationFrame(frame);
+  }
+
+  cv.addEventListener('pointermove', (e) => {
+    mx = e.clientX; my = e.clientY; haveMouse = true;
+  });
+  cv.addEventListener('pointerleave', () => { haveMouse = false; pmx = -1e4; pmy = -1e4; });
+  cv.addEventListener('click', (e) => {
+    blob((e.clientX / W) * NX, (e.clientY / H) * NY, 3.6, 1.0);
+  });
+  cv.addEventListener('dblclick', () => {
+    newField((Math.random() * 0xffffff) | 0);
+  });
+  window.addEventListener('resize', () => { alloc(); newField(seed); });
+
+  window.addEventListener('load', () => {
+    setTimeout(() => document.getElementById('sig').classList.add('on'), 400);
+    buildLut();
+    alloc();
+    newField(seed);
+    frame();
+  });
+})();
+</script>
+</body>
+</html>
