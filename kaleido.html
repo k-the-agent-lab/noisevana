@@ -1,0 +1,278 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<title>kaleido — Noisevana</title>
+<style>
+  html, body { margin:0; height:100%; background:#050508; overflow:hidden; }
+  canvas { display:block; width:100vw; height:100vh; touch-action:none; cursor:crosshair; }
+  .sig {
+    position:fixed; left:14px; bottom:12px; z-index:2;
+    font: 11px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    color:#ffffff59; letter-spacing:.04em; user-select:none;
+    pointer-events:none; opacity:0; transition: opacity 1.2s ease;
+  }
+  .sig.on { opacity:1; }
+  .sig a { color:#ffffff8c; text-decoration:none; pointer-events:auto; }
+  .sig a:hover { color:#fff; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div class="sig" id="sig"><a href="./index.html">← noisevana</a> · <b>kaleido</b> · зеркальное поле потока · seed <span id="seed">—</span> · мышь — ветер · клик — новая симметрия</div>
+<script>
+(() => {
+  'use strict';
+
+  // ---------- Perlin noise 3D (Ken Perlin, improved) ----------
+  const P = new Uint8Array(512);
+  let prngState = 1;
+  function rnd() {
+    prngState = (prngState * 1664525 + 1013904223) >>> 0;
+    return prngState / 4294967296;
+  }
+  function seedPerm(seed) {
+    prngState = (seed >>> 0) || 1;
+    const p = new Uint8Array(256);
+    for (let i = 0; i < 256; i++) p[i] = i;
+    for (let i = 255; i > 0; i--) {
+      const j = Math.floor(rnd() * (i + 1));
+      const t = p[i]; p[i] = p[j]; p[j] = t;
+    }
+    for (let i = 0; i < 512; i++) P[i] = p[i & 255];
+  }
+  function fade(t) { return t * t * t * (t * (t * 6 - 15) + 10); }
+  function lerp(a, b, t) { return a + t * (b - a); }
+  function grad(h, x, y, z) {
+    h &= 15;
+    const u = h < 8 ? x : y;
+    const v = h < 4 ? y : (h === 12 || h === 14 ? x : z);
+    return ((h & 1) === 0 ? u : -u) + ((h & 2) === 0 ? v : -v);
+  }
+  function noise3(x, y, z) {
+    const X = Math.floor(x) & 255, Y = Math.floor(y) & 255, Z = Math.floor(z) & 255;
+    x -= Math.floor(x); y -= Math.floor(y); z -= Math.floor(z);
+    const u = fade(x), v = fade(y), w = fade(z);
+    const A = P[X] + Y, AA = P[A] + Z, AB = P[A + 1] + Z;
+    const B = P[X + 1] + Y, BA = P[B] + Z, BB = P[B + 1] + Z;
+    return lerp(
+      lerp(lerp(grad(P[AA], x, y, z), grad(P[BA], x - 1, y, z), u),
+           lerp(grad(P[AB], x, y - 1, z), grad(P[BB], x - 1, y - 1, z), u), v),
+      lerp(lerp(grad(P[AA + 1], x, y, z - 1), grad(P[BA + 1], x - 1, y, z - 1), u),
+           lerp(grad(P[AB + 1], x, y - 1, z - 1), grad(P[BB + 1], x - 1, y - 1, z - 1), u), v),
+      w);
+  }
+
+  // ---------- canvas ----------
+  const cv = document.getElementById('c');
+  const ctx = cv.getContext('2d', { alpha: false });
+  let W = 0, H = 0, dpr = 1, cx = 0, cy = 0, R = 0;
+  function resize() {
+    dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+    W = Math.floor(window.innerWidth);
+    H = Math.floor(window.innerHeight);
+    cv.width = Math.floor(W * dpr);
+    cv.height = Math.floor(H * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.fillStyle = '#050508';
+    ctx.fillRect(0, 0, W, H);
+    cx = W / 2; cy = H / 2;
+    R = Math.hypot(W, H) * 0.48;
+    resetParticles();
+  }
+
+  // ---------- поле ----------
+  const TAU = Math.PI * 2;
+  const FIELD = 0.0055;       // радиальный масштаб поля в секторе
+  const PHIF = 9.0;           // угловой масштаб поля
+  const TIME = 0.03;
+  const SPEED = 2.8;          // px/кадр
+  const KS = [6, 8, 10, 12, 14, 16]; // порядок симметрии (число зеркальных секторов)
+
+  let K = 8, rot = 4, step = 0, half = 0;
+  let cA = [], sA = [];       // косинусы/синусы осей копий
+  let parts = [];
+  let seed = 0, hue0 = 0, ki = 1;
+
+  function setK(k) {
+    K = k; rot = K / 2;
+    step = TAU / rot; half = step / 2;   // сектор-полуугол: K копий = отражения по K осям
+    cA = new Array(rot); sA = new Array(rot);
+    for (let s = 0; s < rot; s++) { cA[s] = Math.cos(s * step); sA[s] = Math.sin(s * step); }
+  }
+
+  function resetParticles() {
+    if (!K) setK(8);
+    const T = Math.max(500, Math.min(4200, Math.floor(W * H / 1100)));
+    const n = Math.max(30, Math.min(Math.round(3600 / K), Math.round(2.6 * T / K)));
+    parts = new Array(n);
+    for (let i = 0; i < n; i++) {
+      const r = Math.sqrt(Math.random()) * R;
+      const phi = Math.random() * half;
+      parts[i] = { r: r, phi: phi, pr: r, pphi: phi };
+    }
+  }
+
+  // мышь (сворачиваем в тот же сектор — ветер зеркалится сам)
+  let mx = -1e4, my = -1e4, mvx = 0, mvy = 0;
+  let mfx = 0, mfy = 0, mouseOn = false;
+  function foldMouse() {
+    mouseOn = mx > -1e3;
+    if (!mouseOn) return;
+    const dx = mx - cx, dy = my - cy;
+    const r = Math.hypot(dx, dy);
+    let a = Math.atan2(dy, dx);
+    if (a < 0) a += TAU;
+    const s = Math.floor(a / step);
+    const th = a - s * step;
+    const phi = th > half ? step - th : th;
+    // r ограничиваем R — за пределами мандалы ветра нет
+    const rr = Math.min(r, R);
+    mfx = rr * Math.cos(phi); mfy = rr * Math.sin(phi);
+  }
+
+  // ψ гладкая, но равна нулю на стенках сектора (оси-зеркала и внешний круг):
+  // скорость — повёрнутый градиент ψ, поток несжимаем и течёт вдоль стенок,
+  // поэтому пыль не сваливается в углы и не залипает на границе.
+  function psi(r, ph, z) {
+    return noise3(r * FIELD, ph * PHIF, z) * Math.sin(Math.PI * ph / half) * Math.sin(Math.PI * r / R);
+  }
+
+  function frame(t) {
+    const time = t * 0.001;
+    ctx.fillStyle = 'rgba(5, 5, 8, 0.020)';
+    ctx.fillRect(0, 0, W, H);
+
+    hue0 = (hue0 + 0.06) % 360;
+    const zt = time * TIME;
+    mvx *= 0.94; mvy *= 0.94;
+    foldMouse();
+
+    ctx.lineCap = 'round';
+    ctx.lineWidth = 1.1;
+
+    const n2 = rot;
+    for (let i = 0; i < parts.length; i++) {
+      const p = parts[i];
+      let r = p.r, ph = p.phi;
+
+      // свёрнутые декартовы координаты (phi — угол от оси сектора)
+      let cf = Math.cos(ph), sf = Math.sin(ph);
+      const fx = r * cf, fy = r * sf;
+
+      const h1 = half * 0.02, h2 = R * 0.012;
+      let vr = (psi(r, ph + h1, zt) - psi(r, ph - h1, zt)) / (2 * h1) / Math.max(r, 24);
+      let vt = -(psi(r + h2, ph, zt) - psi(r - h2, ph, zt)) / (2 * h2);
+      const vm = Math.hypot(vr, vt) || 1e-6;
+      vr = vr / vm * SPEED;
+      vt = vt / vm * SPEED;
+
+      if (mouseOn) {
+        const dx = fx - mfx, dy = fy - mfy;
+        const d2 = dx * dx + dy * dy;
+        if (d2 < 24000) {
+          const d = Math.sqrt(d2) + 0.001;
+          const k = (1 - d / 155) * 3.2;
+          const px = (dx / d) * k + mvx * 0.35;
+          const py = (dy / d) * k + mvy * 0.35;
+          // обратно в полярные
+          const c = Math.cos(ph), s = Math.sin(ph);
+          vr += px * c + py * s;
+          vt += -px * s + py * c;
+        }
+      }
+
+      // сохранить прошлое для шлейфа
+      const pr = r, pphi = ph;
+      let pfx = pr * Math.cos(pphi), pfy = pr * Math.sin(pphi);
+      let jump = false;
+
+      let nr = r + vr;
+      let nph = ph + vt / Math.max(r, 25);
+
+      // зеркальные границы сектора
+      if (nph < 0) nph = -nph;
+      else if (nph > half) nph = 2 * half - nph;
+      if (nph < 0) nph = 0; else if (nph > half) nph = half;
+
+      // круговая граница
+      if (nr > R) nr = 2 * R - nr;
+      else if (nr < 0) nr = -nr;
+      if (nr > R) nr = R; else if (nr < 0) nr = 0;
+
+      // застрявшую в мёртвой зоне пылинку (поле её держит на месте) переносим заново
+      const moved = Math.hypot(nr - r, (nph - ph) * r);
+      if (moved < 0.08) { p.stall = (p.stall || 0) + 1; } else { p.stall = 0; }
+      if (p.stall > 90) {
+        nr = Math.sqrt(Math.random()) * R;
+        nph = Math.random() * half;
+        p.stall = 0;
+        jump = true;
+      }
+      p.pr = r; p.pphi = ph;
+
+      p.r = nr; p.phi = nph;
+
+      const hue = (hue0 + (nph / half) * 160 + nr * 0.11) % 360;
+      const light = 50 + noise3(fx * FIELD * 2, fy * FIELD * 2, zt * 1.3 + 7) * 22;
+      ctx.strokeStyle = 'hsla(' + hue.toFixed(0) + ', 76%, ' + light.toFixed(0) + '%, 0.78)';
+
+      const ncf = Math.cos(nph), nsf = Math.sin(nph);
+      const nfx = nr * ncf, nfy = nr * nsf;
+      if (jump) { pfx = nfx; pfy = nfy; }
+
+      for (let s = 0; s < n2; s++) {
+        const ca = cA[s], sa = sA[s];
+        // копия как есть
+        ctx.beginPath();
+        ctx.moveTo(cx + pfx * ca - pfy * sa, cy + pfx * sa + pfy * ca);
+        ctx.lineTo(cx + nfx * ca - nfy * sa, cy + nfx * sa + nfy * ca);
+        ctx.stroke();
+        // зеркальная копия
+        ctx.beginPath();
+        ctx.moveTo(cx + pfx * ca + pfy * sa, cy + pfx * sa - pfy * ca);
+        ctx.lineTo(cx + nfx * ca + nfy * sa, cy + nfx * sa - nfy * ca);
+        ctx.stroke();
+      }
+    }
+    requestAnimationFrame(frame);
+  }
+
+  // ---------- события ----------
+  function setSeed(newSeed) {
+    seed = newSeed >>> 0;
+    seedPerm(seed);
+    hue0 = rnd() * 360;
+    document.getElementById('seed').textContent = seed.toString(16).padStart(6, '0');
+    ctx.fillStyle = '#050508';
+    ctx.fillRect(0, 0, W, H);
+    resetParticles();
+  }
+
+  cv.addEventListener('pointermove', (e) => {
+    const nx = e.clientX, ny = e.clientY;
+    if (mx > -1e3) { mvx = (nx - mx) * 0.6; mvy = (ny - my) * 0.6; }
+    mx = nx; my = ny;
+  });
+  cv.addEventListener('pointerleave', () => { mx = -1e4; my = -1e4; });
+  cv.addEventListener('pointerdown', (e) => { mx = e.clientX; my = e.clientY; });
+  cv.addEventListener('click', () => {
+    ki = (ki + 1) % KS.length;
+    setK(KS[ki]);
+    setSeed((Math.random() * 0xffffff) | 0);
+  });
+  window.addEventListener('resize', resize);
+
+  // ---------- go ----------
+  window.addEventListener('load', () => {
+    setTimeout(() => document.getElementById('sig').classList.add('on'), 400);
+    setK(KS[ki]);
+    resize();
+    setSeed(0x4c1a9e);
+    requestAnimationFrame((t) => { hue0 = rnd() * 360; frame(t); });
+  });
+})();
+</script>
+</body>
+</html>
