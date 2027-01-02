@@ -1,0 +1,301 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<title>sand — Noisevana</title>
+<style>
+  html, body { margin:0; height:100%; background:#050508; overflow:hidden; }
+  canvas {
+    display:block; width:100vw; height:100vh; touch-action:none; cursor:crosshair;
+    image-rendering: pixelated; image-rendering: crisp-edges;
+  }
+  .sig {
+    position:fixed; left:14px; bottom:12px; z-index:2;
+    font: 11px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    color:#ffffff59; letter-spacing:.04em; user-select:none;
+    pointer-events:none; opacity:0; transition: opacity 1.2s ease;
+  }
+  .sig.on { opacity:1; }
+  .sig a { color:#ffffff8c; text-decoration:none; pointer-events:auto; }
+  .sig a:hover { color:#fff; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div class="sig" id="sig"><a href="./index.html">← noisevana</a> · <b>sand</b> · песок, вода и гравитация · seed <span id="seed">—</span> · мышь — сыпать песок · клик — капля воды · двойной клик — новое поле</div>
+<script>
+(() => {
+  'use strict';
+
+  // ---------- маленький ДСЧ для seed ----------
+  let rs = 1;
+  function rnd() {
+    rs = (rs * 1664525 + 1013904223) >>> 0;
+    return rs / 4294967296;
+  }
+
+  // ---------- палитры ----------
+  function hsl2rgb(h, s, l) {
+    h = ((h % 360) + 360) % 360; s /= 100; l /= 100;
+    const c = (1 - Math.abs(2 * l - 1)) * s;
+    const x = c * (1 - Math.abs(((h / 60) % 2) - 1));
+    const m = l - c / 2;
+    let r = 0, g = 0, b = 0;
+    if (h < 60) { r = c; g = x; } else if (h < 120) { r = x; g = c; }
+    else if (h < 180) { g = c; b = x; } else if (h < 240) { g = x; b = c; }
+    else if (h < 300) { r = x; b = c; } else { r = c; b = x; }
+    return [(r + m) * 255 | 0, (g + m) * 255 | 0, (b + m) * 255 | 0];
+  }
+  const NSAND = 32, NWATER = 16;
+  const sandPal = [], waterPal = [];
+  for (let k = 0; k < NSAND; k++) {
+    const t = k / (NSAND - 1);
+    sandPal.push(hsl2rgb(30 + t * 16, 64 + t * 16, 40 + t * 34));
+  }
+  for (let k = 0; k < NWATER; k++) {
+    const t = k / (NWATER - 1);
+    // вода полупрозрачна: смешиваем синий с фоном #050508
+    const c = hsl2rgb(196 + t * 18, 62 + t * 10, 34 + t * 20);
+    waterPal.push([
+      Math.round(c[0] * 0.72 + 5 * 0.28),
+      Math.round(c[1] * 0.72 + 5 * 0.28),
+      Math.round(c[2] * 0.72 + 8 * 0.28)
+    ]);
+  }
+
+  // ---------- поле ----------
+  const EMPTY = 0, SAND = 1, WATER = 2;
+  const cv = document.getElementById('c');
+  const ctx = cv.getContext('2d');
+  let W = 0, H = 0, cell = 3, gw = 0, gh = 0;
+  let mat = null, shd = null, img = null, data = null;
+  let cnt = 0, seed = 0x51a7d3;
+  let nozzles = [];
+  let mx = -1e4, my = -1e4;
+
+  function idx(x, y) { return y * gw + x; }
+
+  function newField(newSeed) {
+    seed = newSeed >>> 0;
+    rs = seed || 1;
+    document.getElementById('seed').textContent = seed.toString(16).padStart(6, '0');
+    mat = new Uint8Array(gw * gh);
+    shd = new Uint8Array(gw * gh);
+    img = ctx.createImageData(gw, gh);
+    data = img.data;
+    cnt = 0;
+
+    // стартовые дюны: три синуса от seed дают неровный рельеф
+    const p1 = rnd() * Math.PI * 2, p2 = rnd() * Math.PI * 2, p3 = rnd() * Math.PI * 2;
+    for (let x = 0; x < gw; x++) {
+      const u = x / gw;
+      let h = gh * 0.13 + gh * (
+        0.045 * Math.sin(u * Math.PI * 2 * 1.4 + p1) +
+        0.032 * Math.sin(u * Math.PI * 2 * 3.6 + p2) +
+        0.018 * Math.sin(u * Math.PI * 2 * 8.1 + p3)
+      );
+      if (h < 4) h = 4;
+      const top = Math.round(gh - h);
+      for (let y = top; y < gh; y++) {
+        const i = idx(x, y);
+        mat[i] = SAND;
+        const depth = (y - top) / Math.max(1, h);
+        let s = 8 + depth * 14 + rnd() * 12;
+        if (rnd() < 0.025) s -= 8;          // редкие тёмные крупинки
+        shd[i] = Math.max(0, Math.min(NSAND - 1, Math.round(s)));
+        cnt++;
+      }
+    }
+
+    // три сопла-сыпалки у верхнего края, разнесены по трети ширины с разбросом
+    nozzles = [];
+    for (let k = 0; k < 3; k++) {
+      nozzles.push({
+        cx: gw * ((k + 0.5) / 3 + (rnd() - 0.5) * 0.18),
+        amp: gw * (0.04 + 0.08 * rnd()),
+        sp: 0.18 + 0.35 * rnd(),
+        ph: rnd() * Math.PI * 2
+      });
+    }
+  }
+
+  function resize() {
+    W = Math.floor(window.innerWidth);
+    H = Math.floor(window.innerHeight);
+    cell = Math.max(2, Math.min(5, Math.round(W / 420)));
+    gw = Math.max(40, Math.floor(W / cell));
+    gh = Math.max(30, Math.floor(H / cell));
+    cv.width = gw; cv.height = gh;
+    ctx.imageSmoothingEnabled = false;
+    newField(seed);
+  }
+
+  const CAP = () => Math.floor(gw * gh * 0.32);
+
+  function put(x, y, m, s) {
+    if (x < 0 || y < 0 || x >= gw || y >= gh) return false;
+    const i = idx(x, y);
+    if (mat[i] !== EMPTY) return false;
+    mat[i] = m; shd[i] = s; cnt++;
+    return true;
+  }
+
+  function swap(i, j) {
+    const a = mat[i], b = mat[j], sa = shd[i], sb = shd[j];
+    mat[i] = b; mat[j] = a; shd[i] = sb; shd[j] = sa;
+  }
+
+  // ---------- шаг физики ----------
+  function step(tSec, tick) {
+    // сопла сыплют, пока поле не переполнено
+    if (cnt < CAP()) {
+      for (let k = 0; k < nozzles.length; k++) {
+        const n = nozzles[k];
+        const x = Math.round(n.cx + n.amp * Math.sin(tSec * n.sp + n.ph));
+        if (rnd() < 0.85) {
+          for (let dy = 0; dy < 6; dy++) {
+            const xx = x + ((rnd() * 3) | 0) - 1;
+            if (put(xx, dy, SAND, (6 + rnd() * 22) | 0)) break;
+          }
+        }
+      }
+    } else {
+      // переполнено: нижний слой медленно «утекает» сквозь дно
+      let removed = 0;
+      for (let k = 0; k < 12 && removed < 5; k++) {
+        const x = (rnd() * gw) | 0;
+        for (let y = gh - 1; y > gh * 0.55; y--) {
+          const i = idx(x, y);
+          if (mat[i] !== EMPTY) { mat[i] = EMPTY; cnt--; removed++; break; }
+        }
+      }
+    }
+
+    // мышь сыплет песок
+    if (mx > -1e3) {
+      const cx0 = Math.floor(mx / cell), cy0 = Math.floor(my / cell);
+      for (let k = 0; k < 4; k++) {
+        const x = cx0 + ((rnd() * 7) | 0) - 3;
+        const y = cy0 + ((rnd() * 5) | 0) - 2;
+        put(x, y, SAND, (8 + rnd() * 22) | 0);
+      }
+    }
+
+    const dir = (tick & 1) ? 1 : -1;
+    for (let y = gh - 2; y >= 0; y--) {
+      const row = y * gw, brow = row + gw;
+      if (dir > 0) {
+        for (let x = 0; x < gw; x++) {
+          const i = row + x, m = mat[i];
+          if (m === SAND) sandAt(i, x, y, brow);
+          else if (m === WATER) waterAt(i, x, y, brow);
+        }
+      } else {
+        for (let x = gw - 1; x >= 0; x--) {
+          const i = row + x, m = mat[i];
+          if (m === SAND) sandAt(i, x, y, brow);
+          else if (m === WATER) waterAt(i, x, y, brow);
+        }
+      }
+    }
+  }
+
+  function sandAt(i, x, y, brow) {
+    const b = brow + x;
+    if (mat[b] === EMPTY) { swap(i, b); return; }
+    if (mat[b] === WATER) { swap(i, b); return; }
+    const l = x > 0, r = x < gw - 1;
+    const dl = l && mat[b - 1] === EMPTY, dr = r && mat[b + 1] === EMPTY;
+    const dlw = l && mat[b - 1] === WATER, drw = r && mat[b + 1] === WATER;
+    if (rnd() < 0.5) {
+      if (dl) { swap(i, b - 1); return; }
+      if (dr) { swap(i, b + 1); return; }
+      if (dlw) { swap(i, b - 1); return; }
+      if (drw) { swap(i, b + 1); return; }
+    } else {
+      if (dr) { swap(i, b + 1); return; }
+      if (dl) { swap(i, b - 1); return; }
+      if (drw) { swap(i, b + 1); return; }
+      if (dlw) { swap(i, b - 1); return; }
+    }
+  }
+
+  function waterAt(i, x, y, brow) {
+    const b = brow + x;
+    if (mat[b] === EMPTY) { swap(i, b); return; }
+    const l = x > 0, r = x < gw - 1;
+    const dl = l && mat[b - 1] === EMPTY, dr = r && mat[b + 1] === EMPTY;
+    if (rnd() < 0.5) {
+      if (dl) { swap(i, b - 1); return; }
+      if (dr) { swap(i, b + 1); return; }
+    } else {
+      if (dr) { swap(i, b + 1); return; }
+      if (dl) { swap(i, b - 1); return; }
+    }
+    // растекается вбок
+    const hl = l && mat[i - 1] === EMPTY, hr = r && mat[i + 1] === EMPTY;
+    if (rnd() < 0.5) {
+      if (hl) { swap(i, i - 1); return; }
+      if (hr) { swap(i, i + 1); return; }
+    } else {
+      if (hr) { swap(i, i + 1); return; }
+      if (hl) { swap(i, i - 1); return; }
+    }
+  }
+
+  // ---------- отрисовка ----------
+  function render() {
+    const n = gw * gh;
+    for (let i = 0; i < n; i++) {
+      const o = i << 2, m = mat[i];
+      if (m === EMPTY) {
+        data[o] = 5; data[o + 1] = 5; data[o + 2] = 8; data[o + 3] = 255;
+      } else if (m === SAND) {
+        const c = sandPal[shd[i]];
+        data[o] = c[0]; data[o + 1] = c[1]; data[o + 2] = c[2]; data[o + 3] = 255;
+      } else {
+        const c = waterPal[shd[i] & (NWATER - 1)];
+        data[o] = c[0]; data[o + 1] = c[1]; data[o + 2] = c[2]; data[o + 3] = 255;
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+  }
+
+  let tick = 0;
+  function frame(t) {
+    step(t * 0.001, tick++);
+    render();
+    requestAnimationFrame(frame);
+  }
+
+  // ---------- события ----------
+  cv.addEventListener('pointermove', (e) => { mx = e.clientX; my = e.clientY; });
+  cv.addEventListener('pointerdown', (e) => { mx = e.clientX; my = e.clientY; });
+  cv.addEventListener('pointerleave', () => { mx = -1e4; my = -1e4; });
+  cv.addEventListener('click', (e) => {
+    const cx0 = Math.floor(e.clientX / cell), cy0 = Math.floor(e.clientY / cell);
+    const r = 11, lim = CAP();
+    for (let dy = -r; dy <= r; dy++) {
+      for (let dx = -r; dx <= r; dx++) {
+        if (dx * dx + dy * dy > r * r) continue;
+        if (cnt > lim) continue;
+        put(cx0 + dx, cy0 + dy, WATER, (rnd() * NWATER) | 0);
+      }
+    }
+  });
+  cv.addEventListener('dblclick', () => {
+    newField((Math.random() * 0xffffff) | 0);
+  });
+  window.addEventListener('resize', resize);
+
+  // ---------- go ----------
+  window.addEventListener('load', () => {
+    resize();
+    setTimeout(() => document.getElementById('sig').classList.add('on'), 400);
+    requestAnimationFrame(frame);
+  });
+})();
+</script>
+</body>
+</html>
